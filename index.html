@@ -1,0 +1,98 @@
+<meta charset="utf-8">
+<title>Tejakshaya</title>
+<style>
+  body { font: 15px/1.5 system-ui, sans-serif; color: #222; width: min(680px, 92%); margin: 56px auto; }
+  #repos { margin-bottom: 24px; display: flex; gap: 8px; flex-wrap: wrap; }
+  #repos a { text-align: center; font-size: 11px; }
+  #repos img { width: 28px; height: 28px; border-radius: 50%; }
+  table { width: 100%; border-collapse: collapse; }
+  td { padding: 12px 0; border-bottom: 1px solid #f2f2f2; vertical-align: baseline; }
+  tr:last-child td { border: 0; }
+  td:last-child { text-align: right; color: #999; font: 13px monospace; white-space: nowrap; padding-left: 16px; }
+  i { display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 10px; }
+  .merged { background: #9333ea; } .superseded { background: #c084fc; }
+  .open { background: #16a34a; } .closed { background: #dc2626; }
+  a { color: inherit; text-decoration: none; } a:hover { text-decoration: underline; }
+  .err { color: #dc2626; }
+</style>
+
+<div id="repos"></div>
+<table id="list"><tr><td>Loading... 0s</td></tr></table>
+
+<script>
+  const user = "Tejakshaya", base = "https://api.github.com";
+  const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":"&#39;"}[c]));
+  const get = (p, cb) => { const x = new XMLHttpRequest(); x.open("GET", base + p); x.onload = () => { try { cb(x.status, JSON.parse(x.responseText)); } catch (e) { cb(x.status, null); } }; x.onerror = () => cb(0, null); x.send(); };
+
+  let timer = 0, timerId;
+  const startTimer = () => { timer = 0; clearInterval(timerId); timerId = setInterval(() => { timer++; const e = document.querySelector("#list td"); if (e && /^Loading/.test(e.textContent)) e.textContent = "Loading... " + timer + "s"; }, 1000); };
+  const stopTimer = () => clearInterval(timerId);
+
+  function replace(repo, pr, cb) {
+    const m = pr.body?.match(/(?:fix|close|resolve)s?\s+#(\d+)/gi) || [];
+    const nums = [...new Set(m.map(x => x.match(/#(\d+)/)[1]))];
+    const targets = [pr.number, ...nums];
+    let i = 0;
+    const next = () => {
+      if (i >= targets.length) return cb(null);
+      get(`/repos/${repo}/issues/${targets[i++]}/timeline?per_page=100`, (status, evs) => {
+        if (status !== 200 || !Array.isArray(evs)) return cb(null);
+        const hits = evs.map(e => e.source?.issue).filter(s => s?.pull_request && s.repository?.full_name === repo && s.number > pr.number);
+        const rep = hits.find(r => r.pull_request.merged_at) || hits.find(r => r.state === "open");
+        rep ? cb(rep) : next();
+      });
+    };
+    next();
+  }
+
+  function load() {
+    const cache = sessionStorage.getItem("prs");
+    if (cache) {
+      try {
+        const c = JSON.parse(cache);
+        if (Date.now() - c.t < 5 * 60 * 1000) { document.getElementById("repos").innerHTML = c.repos; document.getElementById("list").innerHTML = c.list; return; }
+      } catch (e) { sessionStorage.removeItem("prs"); }
+    }
+    startTimer();
+    get(`/search/issues?q=is:pr+author:${user}&per_page=100&sort=updated&order=desc&_=${Date.now()}`, (status, d) => {
+      if (status !== 200 || !d || !Array.isArray(d.items)) {
+        stopTimer();
+        document.getElementById("list").innerHTML = `<tr><td class="err">Failed to load (${status || "network"}). Try again later.</td></tr>`;
+        return;
+      }
+      const items = d.items;
+      const repos = {};
+      items.forEach(p => { const r = p.repository_url.split("/repos/")[1]; repos[r] = r.split("/")[0]; });
+      const reposHtml = Object.keys(repos).map(r =>
+        `<a href="https://github.com/${r}" target="_blank" rel="noopener"><img src="https://github.com/${repos[r]}.png" alt="${r}" title="${r}"><br>${r.split("/")[1]}</a>`).join("");
+
+      if (items.length === 0) {
+        document.getElementById("repos").innerHTML = reposHtml;
+        document.getElementById("list").innerHTML = "<tr><td>No PRs found.</td></tr>";
+        sessionStorage.setItem("prs", JSON.stringify({ t: Date.now(), repos: reposHtml, list: "<tr><td>No PRs found.</td></tr>" }));
+        stopTimer();
+        return;
+      }
+
+      const rows = new Array(items.length); let left = items.length; let closedCount = 0;
+      items.forEach((pr, idx) => {
+        const repo = pr.repository_url.split("/repos/")[1];
+        let st = pr.pull_request.merged_at ? "merged" : pr.state;
+        const finish = rep => {
+          if (rep) st = "superseded";
+          const via = rep ? `<a href="${rep.html_url}" target="_blank" rel="noopener">→ #${rep.number}</a> ` : "";
+          rows[idx] = `<tr><td><i class="${st}" title="${rep ? "Superseded by #" + rep.number : st}"></i><a href="${pr.html_url}" target="_blank" rel="noopener">${esc(pr.title)}</a></td><td>${via}${repo.split("/")[1]}#${pr.number}</td></tr>`;
+          if (--left === 0) {
+            const listHtml = rows.join("");
+            document.getElementById("repos").innerHTML = reposHtml;
+            document.getElementById("list").innerHTML = listHtml;
+            sessionStorage.setItem("prs", JSON.stringify({ t: Date.now(), repos: reposHtml, list: listHtml }));
+            stopTimer();
+          }
+        };
+        if (st === "closed" && closedCount++ < 5) replace(repo, pr, finish); else finish(null);
+      });
+    });
+  }
+  load(); setInterval(load, 6 * 60 * 1000);
+</script>
